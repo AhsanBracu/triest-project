@@ -1,12 +1,14 @@
 from random import randint
 
 
+# Fixed-size uniform sample of a stream (reservoir sampling, Lecture 4).
 class Reservoir:
     def __init__(self, size):
         self.size = size
         self.seen = 0
         self.items = []
 
+    # Returns (accepted, evicted item or None).
     def offer(self, edge):
         self.seen += 1
 
@@ -14,6 +16,7 @@ class Reservoir:
             self.items.append(edge)
             return True, None
 
+        # keep the t-th item with probability M/t, in a uniformly random slot
         slot = randint(1, self.seen)
         if slot > self.size:
             return False, None

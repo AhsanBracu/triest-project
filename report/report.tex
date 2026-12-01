@@ -1,0 +1,263 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=22mm]{geometry}
+\usepackage{booktabs,amsmath,pgfplots,hyperref,float}
+\pgfplotsset{compat=1.18}
+\hypersetup{hidelinks,pdftitle={Estimating triangles in graph streams}}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\setlength{\parskip}{3pt}
+\title{ID2222 Data Mining\\[3pt]\large Homework 3: Estimating triangles in graph streams with TRIÈST-BASE and TRIÈST-IMPR}
+\author{Md Ahsanul Karim\\\texttt{makari@kth.se} \and Md Sakibul Islam\\\texttt{msis3@kth.se}}
+\date{1 December 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+We implemented reservoir sampling and two estimators from the TRIÈST paper, TRIÈST-BASE and TRIÈST-IMPR, in Python to estimate the global triangle count of an insertion-only graph stream. We evaluated two edge budgets on two SNAP web graphs using three fixed random seeds. With TRIÈST-BASE, doubling the reservoir from 50,000 to 100,000 edges reduced mean absolute percentage error from 3.42\% to 1.41\% on Notre Dame and from 15.15\% to 9.53\% on Berkeley--Stanford. TRIÈST-IMPR, which uses the same memory, reached 1.27\% and 1.40\% on Notre Dame and 4.58\% and 0.69\% on Berkeley--Stanford. At the same memory budget, the larger graph yielded far fewer complete sampled triangles, which is where the improved estimator helps most. We report all 24 runs, including the cases in which increasing the budget increased the error.
+\end{abstract}
+\section{Problem}
+A web crawl records hyperlinks as pairs of page IDs. We ask how many distinct triples of pages are mutually connected when hyperlink direction is ignored. The exact counter can retain the complete graph, but a streaming estimator must update its answer after each arrival using at most $M$ sampled edges. The homework allows either the BASE and IMPROVED algorithms or the fully-dynamic one; we implemented the two insertion-only estimators from De Stefani et al.~\cite{triest} and evaluate their global estimates against an exact count.
+\section{Definitions}
+After $t$ unique edges have arrived, let $G_t$ denote the graph and $S_t$ its sampled edges. A triangle on vertices $a,b,c$ needs all three edges $ab,bc,ac$. Let $T_t$ be the true triangle count and $\tau_t$ the number of complete triangles in $S_t$. For $t\le M$ the reservoir contains every edge. For $t>M$, the probability that a particular triangle is visible is
+\[
+p_t=\frac{M}{t}\frac{M-1}{t-1}\frac{M-2}{t-2}.
+\]
+Each factor accounts for one more edge of the triangle being present. The TRIÈST-BASE estimate is $\widehat T_t=\tau_t/p_t$ when sampling is active, and $\widehat T_t=\tau_t$ while every edge fits. Each real triangle contributes one in expectation after scaling, although any single run can overestimate or underestimate.
+
+TRIÈST-IMPR looks at each triangle at the moment its last edge arrives. The new edge does not need to be sampled; only the two earlier edges do, and they are both in the sample with probability $\frac{M}{t-1}\frac{M-1}{t-2}$. Every triangle found this way is therefore added with the weight
+\[
+\eta_t=\max\Big\{1,\ \frac{(t-1)(t-2)}{M(M-1)}\Big\},
+\]
+and the running sum of these weights is the estimate. It never goes down. Because one fewer edge has to survive, the estimate varies much less between runs (Theorem~5 in the paper).
+\section{Dataset}
+We used the Notre Dame and Berkeley--Stanford web graphs from SNAP~\cite{nd,bs}. Each raw directed hyperlink becomes an unordered pair. We discard self-loops and repeated pairs, preserving the order of first occurrence. Reading the resulting file from top to bottom simulates an insertion-only stream.
+\begin{center}\small
+\begin{tabular}{lrrr}\toprule
+Dataset & Raw hyperlinks & Unique prepared edges & Exact triangles\\\midrule
+Notre Dame & 1,497,134 & 1,090,108 & 8,910,005\\
+Berkeley--Stanford & 7,600,595 & 6,649,470 & 64,690,980\\\bottomrule
+\end{tabular}
+\end{center}
+Both exact counts equal the triangle counts that SNAP publishes for these graphs.
+\section{Implementation}
+\subsection{Task 1: Reservoir sampling}
+The reservoir keeps the first $M$ edges. On arrival $t>M$, we draw one integer uniformly from 1 to $t$. If it is $j\le M$, the new edge replaces the edge in slot $j$. Otherwise the sampler skips the edge. Thus each incoming edge has admission probability $M/t$, and each stored edge has the same chance of eviction. We increment $t$ even for a skipped edge. The sampler reports whether it accepted the edge and, when applicable, which edge it evicted.
+\subsection{Task 2: TRIÈST-BASE}
+The sampled graph is indexed by a dictionary of neighbor sets. For an accepted edge $(u,v)$, each vertex in $N_S(u)\cap N_S(v)$ completes one triangle. If a replacement occurs, we first subtract the common-neighbor count of the evicted edge and remove that edge from both adjacency sets. We then count the common neighbors of the incoming edge, add that count to $\tau_t$, and insert the edge in both directions. Empty adjacency entries are deleted. For a skipped edge, $\tau_t$ stays fixed while $t$ advances and the scaling factor changes. Next to $\tau_t$ we keep the paper's local counters, one per node, which are updated the same way and dropped when they reach zero.
+\paragraph{Example.} Suppose the sample holds $ab$, $bc$, and $ac$. If $cd$ replaces $ac$, the removal subtracts one triangle and the insertion adds zero. The full graph still contains $abc$, but the current sample contains zero triangles.
+\subsection{Task 2: TRIÈST-IMPR}
+TRIÈST-IMPR uses the same reservoir and the same neighbor sets, with three changes from the paper's Section~4.2. First, every arriving edge is counted against the current sample \emph{before} the reservoir decides whether to keep it, so a skipped edge can still close triangles. Second, each triangle found adds $\eta_t$ instead of one. Third, nothing is subtracted when an edge is evicted; the eviction only updates the neighbor sets. The counter is the estimate, with no scaling at the end. One detail needs care: the edge is counted before the reservoir sees it, so the current time is the number of edges seen so far plus one.
+\subsection{Exact baseline and project files}
+The baseline applies the same common-neighbor identity to the entire prepared graph. A triangle is counted exactly once, when its last edge arrives. The baseline uses memory proportional to the full graph.
+\begin{center}\small
+\begin{tabular}{lp{86mm}}\toprule
+File & Purpose\\\midrule
+\code{src/reservoir.py} & Samples items and reports evictions.\\
+\code{src/triest_base.py} & TRIÈST-BASE: sampled adjacency sets, global and local counters, estimate.\\
+\code{src/triest_impr.py} & TRIÈST-IMPR: weighted counting before sampling.\\
+\code{src/edge_stream.py}, \code{src/prepare_graph.py} & Read compressed records and write unique undirected edges.\\
+\code{src/exact_count.py} & Counts triangles on the complete prepared graph.\\
+\code{src/run_experiment.py} & Feeds one prepared edge at a time to the chosen estimator.\\
+\code{src/evaluate_dataset.py} & Runs the exact baseline and the algorithm/size/seed sweep, then writes CSV.\\
+\code{tests/} & Unit, statistical and dataset tests.\\
+\code{Makefile} & Download, test and evaluation targets.\\\bottomrule
+\end{tabular}
+\end{center}
+\paragraph{Checks.} The suite has 40 tests. Unit tests exercise reservoir fill, deterministic eviction and rejection, and check that each element stays in the reservoir with probability $M/t$. Graph tests close a triangle on its third edge, break it on eviction, and check scaling when the fourth edge is skipped. For TRIÈST-IMPR they check the weight on a skipped edge ($\eta_8=1.4$ with $M=6$) and that eviction never lowers the counter. After every edge of a random stream, the TRIÈST-BASE counters must equal an exact recount of the sample. Statistical tests run each estimator 1,500 times on a small random graph and check that the mean is within four standard errors of the truth, and that TRIÈST-IMPR has the smaller variance. Three tests check the trace script against an exact count of each prefix and against a full run. Four slower tests on the Notre Dame file check the prepared edge count, the exact count, a known seeded TRIÈST-BASE run and the accuracy of TRIÈST-IMPR. To confirm that the tests catch real mistakes, we introduced six bugs on purpose (wrong scaling, missing decrement, an off-by-one in $\eta_t$, no weight, kept self-loops and a biased reservoir); each one made the suite fail.
+\section{Building and running}
+\subsection{Requirements}
+Python 3 and its standard library are sufficient, together with \code{make} and \code{curl}. Run from the project root so relative paths resolve. The project ran under Python 3.14.5. A virtual environment is optional.
+\subsection{Commands}
+The datasets are not part of the submission. \code{make} downloads them from SNAP the first time they are needed.
+\begin{small}\begin{verbatim}
+make test                      # 40 unit and statistical tests, about 0.5 s
+make data                      # download both graphs into data/raw/
+make experiments               # evaluate and trace both graphs, write results/*.csv
+make trace DATASET=web-BerkStan # only the trace for one graph
+make evaluate DATASET=web-BerkStan ALGORITHMS=impr SIZES="25000 50000" SEEDS="1 2"
+make test-dataset              # slower checks on the real Notre Dame file
+\end{verbatim}\end{small}
+Without \code{make}, the same steps are:
+\begin{small}\begin{verbatim}
+mkdir -p data/raw
+for graph in web-NotreDame web-BerkStan; do
+  curl -fL --retry 3 "https://snap.stanford.edu/data/$graph.txt.gz" \
+    -o "data/raw/$graph.txt.gz"
+done
+python3 -m unittest discover -s tests -t .
+python3 -m src.evaluate_dataset web-NotreDame
+python3 -m src.evaluate_dataset web-BerkStan --algorithms impr --sizes 50000
+python3 -m src.trace_estimate web-NotreDame --size 100000 --seed 50
+\end{verbatim}\end{small}
+\subsection{Parameters}
+\code{python3 -m src.evaluate_dataset DATASET [options]}; the \code{make} variable with the same meaning is given in brackets.
+\begin{center}\small\begin{tabular}{lp{100mm}}\toprule
+Parameter & Meaning and default\\\midrule
+\code{dataset} (\code{DATASET}) & Required positional argument. Accepted values are \code{web-NotreDame} and \code{web-BerkStan}; \code{make} defaults to \code{web-NotreDame}.\\
+\code{--algorithms} (\code{ALGORITHMS}) & Estimators to run, \code{base} and/or \code{impr}. Default: \code{base impr}.\\
+\code{--sizes} (\code{SIZES}) & Reservoir sizes $M$, at least 3. Default: \code{50000 100000}.\\
+\code{--seeds} (\code{SEEDS}) & Random seeds; the seed is reset before each pass. Default: \code{1 2 50}.\\
+\code{-h}, \code{--help} & Print the usage and exit.\\\bottomrule
+\end{tabular}\end{center}
+\code{python3 -m src.trace_estimate DATASET [options]} runs both estimators once more over the prepared stream and records their estimates, and the exact count of the prefix, at evenly spaced points. It needs the prepared file, so the evaluator must have run first.
+\begin{center}\small\begin{tabular}{lp{100mm}}\toprule
+Parameter & Meaning and default\\\midrule
+\code{dataset} (\code{DATASET}) & Required positional argument, as above.\\
+\code{--size} & Reservoir size $M$. Default: \code{100000}.\\
+\code{--seed} & Random seed, reset before each estimator. Default: \code{50}.\\
+\code{--points} & Number of checkpoints along the stream; the last one is always the final edge. Default: \code{40}.\\\bottomrule
+\end{tabular}\end{center}
+\subsection{Output and measurement}
+The evaluator prints the prepared edge count, exact triangle count and each run's estimate and error. It writes one record per run under the results directory, using the dataset name as the CSV filename; with the defaults that is 12 records per graph. Each record contains the algorithm, size, seed, edges processed, sampled triangles, estimate, exact count, absolute relative error, and elapsed seconds for the streaming pass. The sampled-triangle column is empty for TRIÈST-IMPR, whose counter is already the estimate. Each row also records the preparation and exact-count times for its dataset. The trace script writes \code{results/trace-DATASET.csv} with the columns \code{edges}, \code{exact}, \code{base} and \code{impr}. Figure~\ref{fig:terminal} shows the terminal output of \code{make evaluate DATASET=web-NotreDame}.
+\begin{figure}[H]
+\begin{small}\begin{verbatim}
+Prepared edges: 1,090,108 | Time: 0.859 s
+Exact triangles: 8,910,005 | Time: 0.638 s
+BASE | Size 50,000 | Seed 1 | Estimate 8,384,399 | Error 5.90% | Time 0.548 s
+BASE | Size 50,000 | Seed 2 | Estimate 8,757,500 | Error 1.71% | Time 0.578 s
+BASE | Size 50,000 | Seed 50 | Estimate 8,674,589 | Error 2.64% | Time 0.608 s
+BASE | Size 100,000 | Seed 1 | Estimate 9,148,463 | Error 2.68% | Time 0.815 s
+BASE | Size 100,000 | Seed 2 | Estimate 9,030,577 | Error 1.35% | Time 0.736 s
+BASE | Size 100,000 | Seed 50 | Estimate 8,893,259 | Error 0.19% | Time 0.773 s
+IMPR | Size 50,000 | Seed 1 | Estimate 8,808,795 | Error 1.14% | Time 0.781 s
+IMPR | Size 50,000 | Seed 2 | Estimate 8,796,403 | Error 1.27% | Time 0.761 s
+IMPR | Size 50,000 | Seed 50 | Estimate 9,034,506 | Error 1.40% | Time 0.743 s
+IMPR | Size 100,000 | Seed 1 | Estimate 9,054,659 | Error 1.62% | Time 0.944 s
+IMPR | Size 100,000 | Seed 2 | Estimate 9,046,634 | Error 1.53% | Time 0.987 s
+IMPR | Size 100,000 | Seed 50 | Estimate 9,002,822 | Error 1.04% | Time 0.939 s
+Saved results to results/web-NotreDame.csv
+\end{verbatim}\end{small}
+\caption{Terminal output of one evaluation run on Notre Dame with the default parameters.}\label{fig:terminal}
+\end{figure}
+\par We timed each configuration once on an Apple M4 laptop (macOS 26.5, Python 3.14.5) with nothing else running, using \code{time.perf_counter()}. The timer starts immediately before \code{run_experiment()} and stops after the final estimate. It includes reading and parsing the prepared edge file, reservoir sampling, and triangle counting. We measured graph preparation and exact counting once per dataset, separately from the streaming passes. The evaluation runs for both graphs took 65 s in total, and the two traces took 2.6 s (Notre Dame) and 13.0 s (Berkeley--Stanford).
+\section{Results}
+\subsection{Estimates, errors and running times}
+Absolute percentage error is $100|\widehat T-T|/T$. Estimates are rounded to the nearest triangle.
+\begin{center}\small
+\begin{tabular}{llrrrrrr}\toprule
+Graph & Estimator & $M$ & Seed & Sample triangles & Estimate & Error (\%) & Time (s)\\\midrule
+Notre Dame & BASE & 50,000 & 1 & 809 & 8,384,399 & 5.90 & 0.548\\
+ & & 50,000 & 2 & 845 & 8,757,500 & 1.71 & 0.578\\
+ & & 50,000 & 50 & 837 & 8,674,589 & 2.64 & 0.608\\
+ & & 100,000 & 1 & 7,062 & 9,148,463 & 2.68 & 0.815\\
+ & & 100,000 & 2 & 6,971 & 9,030,577 & 1.35 & 0.736\\
+ & & 100,000 & 50 & 6,865 & 8,893,259 & 0.19 & 0.773\\
+\cmidrule(l){2-8}
+ & IMPR & 50,000 & 1 & -- & 8,808,795 & 1.14 & 0.781\\
+ & & 50,000 & 2 & -- & 8,796,403 & 1.27 & 0.761\\
+ & & 50,000 & 50 & -- & 9,034,506 & 1.40 & 0.743\\
+ & & 100,000 & 1 & -- & 9,054,659 & 1.62 & 0.944\\
+ & & 100,000 & 2 & -- & 9,046,634 & 1.53 & 0.987\\
+ & & 100,000 & 50 & -- & 9,002,822 & 1.04 & 0.939\\
+\midrule
+BerkStan & BASE & 50,000 & 1 & 24 & 56,453,151 & 12.73 & 2.735\\
+ & & 50,000 & 2 & 30 & 70,566,438 & 9.08 & 2.769\\
+ & & 50,000 & 50 & 21 & 49,396,507 & 23.64 & 2.733\\
+ & & 100,000 & 1 & 230 & 67,624,141 & 4.53 & 3.194\\
+ & & 100,000 & 2 & 248 & 72,916,465 & 12.72 & 3.239\\
+ & & 100,000 & 50 & 245 & 72,034,411 & 11.35 & 3.311\\
+\cmidrule(l){2-8}
+ & IMPR & 50,000 & 1 & -- & 60,319,320 & 6.76 & 3.895\\
+ & & 50,000 & 2 & -- & 63,932,455 & 1.17 & 4.025\\
+ & & 50,000 & 50 & -- & 60,942,103 & 5.80 & 4.151\\
+ & & 100,000 & 1 & -- & 64,335,283 & 0.55 & 5.106\\
+ & & 100,000 & 2 & -- & 65,643,615 & 1.47 & 5.011\\
+ & & 100,000 & 50 & -- & 64,652,997 & 0.06 & 4.370\\
+\bottomrule\end{tabular}\end{center}
+\par Preparation took 0.859 s on Notre Dame and 5.375 s on Berkeley--Stanford. Exact counting took 0.638 s and 4.586 s, respectively. TRIÈST-IMPR is about 25--50\% slower per pass than TRIÈST-BASE because it intersects two neighbor sets for every edge of the stream, while TRIÈST-BASE only does so for the edges it accepts (Figure~\ref{fig:time}). On these graphs the exact count is still affordable, because both fit easily in memory; the point of the estimators is that their memory stays at $M$ edges however long the stream gets.
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar,bar width=10pt,width=\linewidth,height=52mm,ymin=0,ymax=6.2,
+ ylabel={Time (s)},area legend,
+ symbolic x coords={Preparation,Exact count,BASE 50k,BASE 100k,IMPR 50k,IMPR 100k},xtick=data,
+ enlarge x limits=0.1,legend style={at={(0.5,-0.2)},anchor=north,legend columns=2,font=\small},
+ nodes near coords,nodes near coords style={font=\tiny},tick label style={font=\small},
+ /pgf/number format/fixed,/pgf/number format/precision=2]
+\addplot[fill=black!20,draw=black!70] coordinates {(Preparation,0.86) (Exact count,0.64) (BASE 50k,0.58) (BASE 100k,0.77) (IMPR 50k,0.76) (IMPR 100k,0.96)};
+\addplot[fill=blue!45,draw=blue!90] coordinates {(Preparation,5.38) (Exact count,4.59) (BASE 50k,2.75) (BASE 100k,3.25) (IMPR 50k,4.02) (IMPR 100k,4.83)};
+\legend{Notre Dame,Berkeley--Stanford}
+\end{axis}
+\end{tikzpicture}
+\caption{Running time of each step. The estimator bars are the mean of the three seeds; preparation and exact counting ran once per graph.}\label{fig:time}
+\end{figure}
+\subsection{Effect of the reservoir size and the estimator}
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+\begin{axis}[ybar,bar width=13pt,width=0.9\linewidth,height=55mm,
+ ymin=0,ymax=18,ytick={0,5,10,15},ylabel={Mean absolute percentage error (\%)},
+ symbolic x coords={Notre Dame,Berkeley--Stanford},xtick=data,enlarge x limits=0.5,
+ legend style={at={(0.5,-0.2)},anchor=north,legend columns=4,font=\small},
+ nodes near coords, nodes near coords style={font=\scriptsize},tick label style={font=\small},area legend,
+ /pgf/number format/fixed,/pgf/number format/precision=2]
+\addplot[fill=black!15,draw=black!70] coordinates {(Notre Dame,3.42) (Berkeley--Stanford,15.15)};
+\addplot[fill=black!45,draw=black] coordinates {(Notre Dame,1.41) (Berkeley--Stanford,9.53)};
+\addplot[fill=blue!20,draw=blue!70] coordinates {(Notre Dame,1.27) (Berkeley--Stanford,4.58)};
+\addplot[fill=blue!60,draw=blue!90] coordinates {(Notre Dame,1.40) (Berkeley--Stanford,0.69)};
+\legend{{BASE 50k},{BASE 100k},{IMPR 50k},{IMPR 100k}}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean absolute percentage error over the three seeds.}\label{fig:mape}
+\end{figure}
+\noindent At 100,000 slots the sample covers 9.17\% of Notre Dame's edges and only 1.50\% of Berkeley--Stanford's. This helps explain why TRIÈST-BASE found only 230--248 complete triangles in the larger graph, compared with 6,865--7,062 on Notre Dame, and why its Berkeley--Stanford estimates are so spread out. For Berkeley--Stanford seed 2, the TRIÈST-BASE error rose from 9.08\% to 12.72\% despite the larger reservoir.
+
+TRIÈST-IMPR does not depend on triangles surviving in the sample, because it counts each triangle when its last edge arrives. On Berkeley--Stanford it cut the mean error from 15.15\% to 4.58\% at 50,000 slots and from 9.53\% to 0.69\% at 100,000, and its worst single run (6.76\%) is better than the best TRIÈST-BASE run at 50,000 (9.08\%). On Notre Dame, where the sample already holds thousands of triangles, the two estimators are close: TRIÈST-IMPR is clearly better at 50,000 (1.27\% against 3.42\%) and the two are equal at 100,000 (1.40\% against 1.41\%). The small rise for TRIÈST-IMPR on Notre Dame between 50,000 and 100,000 slots is within the variation of three seeds.
+
+\begin{figure}[H]\centering
+\pgfplotsset{seedplot/.style={width=0.5\linewidth,height=58mm,ymin=74,ymax=116,
+ symbolic x coords={BASE 50k,BASE 100k,IMPR 50k,IMPR 100k},xtick={BASE 50k,BASE 100k,IMPR 50k,IMPR 100k},enlarge x limits=0.15,
+ tick label style={font=\small},extra y ticks={100},extra y tick labels={},
+ extra y tick style={grid=major,major grid style={dashed,black!60}}}}
+\begin{tikzpicture}
+\begin{axis}[seedplot,title={Notre Dame},ylabel={Estimate (\% of true count)}]
+\addplot[only marks,mark=o,mark size=2.2pt,black] coordinates {(BASE 50k,94.10) (BASE 50k,98.29) (BASE 50k,97.36) (BASE 100k,102.68) (BASE 100k,101.35) (BASE 100k,99.81)};
+\addplot[only marks,mark=*,mark size=2.2pt,blue] coordinates {(IMPR 50k,98.86) (IMPR 50k,98.73) (IMPR 50k,101.40) (IMPR 100k,101.62) (IMPR 100k,101.53) (IMPR 100k,101.04)};
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[seedplot,title={Berkeley--Stanford},yticklabels={}]
+\addplot[only marks,mark=o,mark size=2.2pt,black] coordinates {(BASE 50k,87.27) (BASE 50k,109.08) (BASE 50k,76.36) (BASE 100k,104.53) (BASE 100k,112.72) (BASE 100k,111.35)};
+\addplot[only marks,mark=*,mark size=2.2pt,blue] coordinates {(IMPR 50k,93.24) (IMPR 50k,98.83) (IMPR 50k,94.20) (IMPR 100k,99.45) (IMPR 100k,101.47) (IMPR 100k,99.94)};
+\end{axis}
+\end{tikzpicture}
+\caption{Every run, as a percentage of the exact count (dashed line at 100\%). Each point is one seed.}\label{fig:seeds}
+\end{figure}
+Figure~\ref{fig:seeds} shows the same runs one by one. On Berkeley--Stanford the TRIÈST-BASE estimates range from 76.4\% to 112.7\% of the true count, while the TRIÈST-IMPR estimates stay between 93.2\% and 101.5\%, and at 100,000 slots within 1.5\% of it.
+
+\begin{figure}[H]\centering
+\pgfplotsset{traceplot/.style={width=0.5\linewidth,height=58mm,ymin=-8,ymax=28,
+ xlabel={Edges processed (millions)},tick label style={font=\small},
+ extra y ticks={0},extra y tick labels={},extra y tick style={grid=major,major grid style={dashed,black!60}},
+ table/col sep=comma}}
+\begin{tikzpicture}
+\begin{axis}[traceplot,title={Notre Dame},ylabel={Error of the estimate (\%)},legend style={at={(0.03,0.97)},anchor=north west,font=\small}]
+\addplot[black,mark=o,mark size=1.3pt] table[x expr=\thisrow{edges}/1000000,y expr=100*(\thisrow{base}-\thisrow{exact})/\thisrow{exact}]{../results/trace-web-NotreDame.csv};
+\addplot[blue,mark=*,mark size=1.3pt] table[x expr=\thisrow{edges}/1000000,y expr=100*(\thisrow{impr}-\thisrow{exact})/\thisrow{exact}]{../results/trace-web-NotreDame.csv};
+\legend{BASE,IMPR}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[traceplot,title={Berkeley--Stanford},yticklabels={}]
+\addplot[black,mark=o,mark size=1.3pt] table[x expr=\thisrow{edges}/1000000,y expr=100*(\thisrow{base}-\thisrow{exact})/\thisrow{exact}]{../results/trace-web-BerkStan.csv};
+\addplot[blue,mark=*,mark size=1.3pt] table[x expr=\thisrow{edges}/1000000,y expr=100*(\thisrow{impr}-\thisrow{exact})/\thisrow{exact}]{../results/trace-web-BerkStan.csv};
+\end{axis}
+\end{tikzpicture}
+\caption{Signed error of the running estimate against the exact count of the same prefix, at 40 points of the stream ($M=100{,}000$, seed 50).}\label{fig:trace}
+\end{figure}
+Figure~\ref{fig:trace} follows one run of each estimator through the stream. Both answer at every point, which is what a streaming algorithm has to do. On Notre Dame both stay within 5\% of the truth all the way. On Berkeley--Stanford this TRIÈST-BASE run is too high at every checkpoint, by up to 25.7\%, and finishes at +11.35\%; TRIÈST-IMPR stays between $-4.7\%$ and $+5.4\%$ and finishes at $-0.06\%$. Because TRIÈST-IMPR never subtracts, its curve only moves when new triangles arrive, while TRIÈST-BASE jumps whenever the sample gains or loses a triangle and the scaling factor, which grows like $t^3$, multiplies every such jump.
+\section{Discussion}
+\subsection{What were the implementation challenges?}
+A reciprocal pair of hyperlinks can encode one undirected edge twice. Canonicalizing the endpoints and deduplicating before sampling keeps both $t$ and the triangle counts meaningful. Another challenge was keeping the reservoir, two adjacency entries per edge and the triangle counter synchronized during replacement. We delete the old edge first because counting a triangle against an edge about to be evicted would use the wrong sample. A fixed draw in the unit test makes this update order reproducible.
+
+TRIÈST-IMPR has its own trap. Its counter is updated before the reservoir sees the edge, so the time used in $\eta_t$ is one more than the number of edges seen so far. Getting this off by one gives an estimator that is slightly biased but still looks right on a large graph; only a hand-computed test case shows the difference. More generally, a randomized algorithm is hard to test from single runs, since a correct implementation can miss by a lot and a wrong one can land close by luck. We combined fixed random draws, invariants checked after every edge and statistical tests over many seeds.
+\subsection{Can the algorithm be easily parallelized?}
+Independent seeds and datasets can run in separate processes, each with its own reservoir. Averaging the estimates of $k$ such runs on the same stream keeps the result unbiased and divides its variance by $k$, at the cost of $k$ times the memory. Within one run, naive partitioning hides triangles spanning partitions. Even with shared memory, two workers can each check for a common neighbor before the other worker inserts the edge that would close the triangle. A lock around the reservoir decision and adjacency/counter update preserves consistency, but serializes the main work. Faster within-stream parallelism requires a coordinated counting or partitioning design, for example hashing nodes to colours so that every triangle lands complete on at least one worker.
+\subsection{Does it work for unbounded streams?}
+Yes, on a stream of valid distinct edge insertions. The sampler needs the number of arrivals so far and the fixed budget. It can return an estimate at any prefix (Figure~\ref{fig:trace}), and retains at most $M$ edges and $O(M)$ adjacency entries. The arrival count grows with the stream and needs $O(\log t)$ bits. As $t$ grows the sampled fraction $M/t$ shrinks, so the variance of the estimate grows unless $M$ grows with it. Our offline deduplication and exact validation keep full-graph information and have separate memory requirements. The tests use finite files as reproducible stream inputs.
+\subsection{Does it support edge deletions?}
+TRIÈST-BASE and TRIÈST-IMPR process insertions only. Evicting an edge from the reservoir leaves it present in the full graph. To handle actual deletions we would use TRIÈST-FD~\cite{triest}. On a deletion it distinguishes sampled and unsampled edges and records the two pending deletion counts. If the edge was sampled it also removes the affected triangles. A later insertion is paired with an outstanding deletion and enters the sample with probability equal to the sampled share of the pending deletions. The fully dynamic estimator accounts for the live graph and the variable sample size. In our code this would need a way to remove a given edge from the reservoir, which the current sampler does not offer.
+\section{Conclusion}
+With 100,000 slots the mean error across three seeds was 1.41\% on Notre Dame and 9.53\% on Berkeley--Stanford for TRIÈST-BASE, and 1.40\% and 0.69\% for TRIÈST-IMPR. The same edge budget captured a much smaller fraction of the larger graph, and that is where counting each triangle on arrival, as TRIÈST-IMPR does, pays off. Reporting the exact baseline, per-seed estimates and sampled triangle counts makes that difference visible.
+\begin{thebibliography}{9}\small
+\bibitem{triest} L. De Stefani, A. Epasto, M. Riondato and E. Upfal. \emph{TRIÈST: Counting Local and Global Triangles in Fully-Dynamic Streams with Fixed Memory Size}. KDD, 2016. \url{https://www.kdd.org/kdd2016/papers/files/rfp0465-de-stefaniA.pdf}
+\bibitem{nd} Stanford Network Analysis Platform. Notre Dame web graph. \url{https://snap.stanford.edu/data/web-NotreDame.html}
+\bibitem{bs} Stanford Network Analysis Platform. Berkeley--Stanford web graph. \url{https://snap.stanford.edu/data/web-BerkStan.html}
+\end{thebibliography}
+\end{document}

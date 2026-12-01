@@ -1,8 +1,13 @@
 from .triest_base import TriestBase
+from .triest_impr import TriestImpr
 from random import seed
 
-def run_experiment(path, size):
-    triest = TriestBase(size=size)
+ALGORITHMS = {"base": TriestBase, "impr": TriestImpr}
+
+
+# Streams a prepared edge file through one estimator, edge by edge.
+def run_experiment(path, size, algorithm="base"):
+    triest = ALGORITHMS[algorithm](size=size)
 
     with open(path, encoding="utf-8") as file:
         for line in file:

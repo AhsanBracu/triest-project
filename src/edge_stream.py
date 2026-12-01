@@ -1,6 +1,7 @@
 import gzip
 
 
+# Yields (source, target) pairs from a gzipped SNAP edge list.
 def read_raw_edges(path):
     with gzip.open(path, "rt", encoding="utf-8") as file:
         for line in file:

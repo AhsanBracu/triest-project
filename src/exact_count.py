@@ -1,6 +1,7 @@
 from collections import defaultdict
 
 
+# Ground truth: each new edge closes one triangle per common neighbour.
 def count_exact_triangles(path):
     neighbors = defaultdict(set)
     triangles = 0

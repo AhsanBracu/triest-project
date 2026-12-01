@@ -1,5 +1,6 @@
 from .edge_stream import read_raw_edges
 
+# Drops self-loops and repeats; (u, v) and (v, u) become one undirected edge.
 def unique_undirected_edges(raw_edges):
     seen_edges = set()
 
@@ -15,6 +16,7 @@ def unique_undirected_edges(raw_edges):
         seen_edges.add(edge)
         yield edge
 
+# Writes the cleaned stream, one edge per line, and returns the edge count.
 def prepare_graph(raw_path, output_path):
     raw_edges = read_raw_edges(raw_path)
     count = 0
