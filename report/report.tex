@@ -1,6 +1,6 @@
 \documentclass[10pt,a4paper]{article}
 \usepackage[margin=22mm]{geometry}
-\usepackage{booktabs,amsmath,pgfplots,hyperref,float}
+\usepackage{booktabs,amsmath,pgfplots,hyperref,float,graphicx}
 \pgfplotsset{compat=1.18}
 \hypersetup{hidelinks,pdftitle={Estimating triangles in graph streams}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
@@ -107,31 +107,16 @@ Parameter & Meaning and default\\\midrule
 \end{tabular}\end{center}
 \subsection{Output and measurement}
 The evaluator prints the prepared edge count, exact triangle count and each run's estimate and error. It writes one record per run under the results directory, using the dataset name as the CSV filename; with the defaults that is 12 records per graph. Each record contains the algorithm, size, seed, edges processed, sampled triangles, estimate, exact count, absolute relative error, and elapsed seconds for the streaming pass. The sampled-triangle column is empty for TRIÈST-IMPR, whose counter is already the estimate. Each row also records the preparation and exact-count times for its dataset. The trace script writes \code{results/trace-DATASET.csv} with the columns \code{edges}, \code{exact}, \code{base} and \code{impr}. Figure~\ref{fig:terminal} shows the terminal output of \code{make evaluate DATASET=web-NotreDame}.
-\begin{figure}[H]
-\begin{small}\begin{verbatim}
-Prepared edges: 1,090,108 | Time: 0.859 s
-Exact triangles: 8,910,005 | Time: 0.638 s
-BASE | Size 50,000 | Seed 1 | Estimate 8,384,399 | Error 5.90% | Time 0.548 s
-BASE | Size 50,000 | Seed 2 | Estimate 8,757,500 | Error 1.71% | Time 0.578 s
-BASE | Size 50,000 | Seed 50 | Estimate 8,674,589 | Error 2.64% | Time 0.608 s
-BASE | Size 100,000 | Seed 1 | Estimate 9,148,463 | Error 2.68% | Time 0.815 s
-BASE | Size 100,000 | Seed 2 | Estimate 9,030,577 | Error 1.35% | Time 0.736 s
-BASE | Size 100,000 | Seed 50 | Estimate 8,893,259 | Error 0.19% | Time 0.773 s
-IMPR | Size 50,000 | Seed 1 | Estimate 8,808,795 | Error 1.14% | Time 0.781 s
-IMPR | Size 50,000 | Seed 2 | Estimate 8,796,403 | Error 1.27% | Time 0.761 s
-IMPR | Size 50,000 | Seed 50 | Estimate 9,034,506 | Error 1.40% | Time 0.743 s
-IMPR | Size 100,000 | Seed 1 | Estimate 9,054,659 | Error 1.62% | Time 0.944 s
-IMPR | Size 100,000 | Seed 2 | Estimate 9,046,634 | Error 1.53% | Time 0.987 s
-IMPR | Size 100,000 | Seed 50 | Estimate 9,002,822 | Error 1.04% | Time 0.939 s
-Saved results to results/web-NotreDame.csv
-\end{verbatim}\end{small}
-\caption{Terminal output of one evaluation run on Notre Dame with the default parameters.}\label{fig:terminal}
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\linewidth,trim=0 4.5 0 1.3,clip]{figures/terminal.png}
+\caption{Terminal output of \code{make evaluate DATASET=web-NotreDame} with the default parameters. This screenshot is from a second run; the estimates are identical to Table~\ref{tab:results} because the seeds are fixed, and only the timings differ slightly.}\label{fig:terminal}
 \end{figure}
 \par We timed each configuration once on an Apple M4 laptop (macOS 26.5, Python 3.14.5) with nothing else running, using \code{time.perf_counter()}. The timer starts immediately before \code{run_experiment()} and stops after the final estimate. It includes reading and parsing the prepared edge file, reservoir sampling, and triangle counting. We measured graph preparation and exact counting once per dataset, separately from the streaming passes. The evaluation runs for both graphs took 65 s in total, and the two traces took 2.6 s (Notre Dame) and 13.0 s (Berkeley--Stanford).
 \section{Results}
 \subsection{Estimates, errors and running times}
-Absolute percentage error is $100|\widehat T-T|/T$. Estimates are rounded to the nearest triangle.
-\begin{center}\small
+Absolute percentage error is $100|\widehat T-T|/T$. Estimates are rounded to the nearest triangle. Table~\ref{tab:results} lists every run.
+\begin{table}[H]\centering\small
+\caption{Every run on both graphs.}\label{tab:results}
 \begin{tabular}{llrrrrrr}\toprule
 Graph & Estimator & $M$ & Seed & Sample triangles & Estimate & Error (\%) & Time (s)\\\midrule
 Notre Dame & BASE & 50,000 & 1 & 809 & 8,384,399 & 5.90 & 0.548\\
@@ -161,7 +146,7 @@ BerkStan & BASE & 50,000 & 1 & 24 & 56,453,151 & 12.73 & 2.735\\
  & & 100,000 & 1 & -- & 64,335,283 & 0.55 & 5.106\\
  & & 100,000 & 2 & -- & 65,643,615 & 1.47 & 5.011\\
  & & 100,000 & 50 & -- & 64,652,997 & 0.06 & 4.370\\
-\bottomrule\end{tabular}\end{center}
+\bottomrule\end{tabular}\end{table}
 \par Preparation took 0.859 s on Notre Dame and 5.375 s on Berkeley--Stanford. Exact counting took 0.638 s and 4.586 s, respectively. TRIÈST-IMPR is about 25--50\% slower per pass than TRIÈST-BASE because it intersects two neighbor sets for every edge of the stream, while TRIÈST-BASE only does so for the edges it accepts (Figure~\ref{fig:time}). On these graphs the exact count is still affordable, because both fit easily in memory; the point of the estimators is that their memory stays at $M$ edges however long the stream gets.
 \begin{figure}[H]\centering
 \begin{tikzpicture}
