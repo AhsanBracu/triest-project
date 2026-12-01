@@ -5,6 +5,7 @@ class TriestBase:
     def __init__(self, size):
         self.reservoir = Reservoir(size)
         self.neighbors = {}
+        self.sample_triangles = 0
 
     def process(self, edge):
         accepted, evicted = self.reservoir.offer(edge)
@@ -43,3 +44,16 @@ class TriestBase:
             del self.neighbors[u]
         if not neighbors_of_v:
             del self.neighbors[v]
+
+
+    def estimate(self):
+        seen = self.reservoir.seen
+        size = self.reservoir.size
+
+        if seen <= size:
+            return self.sample_triangles
+
+        scale = (seen * (seen - 1) * (seen - 2)) / (
+            size * (size - 1) * (size - 2)
+        )
+        return self.sample_triangles * scale
