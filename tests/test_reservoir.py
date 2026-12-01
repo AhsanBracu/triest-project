@@ -1,8 +1,9 @@
+import random
 import unittest
 
 from unittest.mock import patch
 
-from src.reservoir import Reservoir
+from src.reservoir import Reservoir, reservoir_sample
 
 
 class ReservoirTest(unittest.TestCase):
@@ -51,3 +52,27 @@ class ReservoirTest(unittest.TestCase):
         self.assertEqual(result, (False, None))
         self.assertEqual(reservoir.items, edges)
         self.assertEqual(reservoir.seen, 4)
+
+    def test_never_holds_more_than_size_items(self):
+        reservoir = Reservoir(size=5)
+
+        for item in range(100):
+            reservoir.offer(item)
+
+        self.assertEqual(len(reservoir.items), 5)
+        self.assertEqual(len(set(reservoir.items)), 5)
+        self.assertEqual(reservoir.seen, 100)
+
+    def test_every_item_is_kept_with_probability_size_over_seen(self):
+        random.seed(1)
+        size, stream_length, trials = 5, 20, 20000
+        kept = [0] * stream_length
+
+        for _ in range(trials):
+            for item in reservoir_sample(range(stream_length), size):
+                kept[item] += 1
+
+        p = size / stream_length
+        tolerance = 4 * (p * (1 - p) / trials) ** 0.5
+        for count in kept:
+            self.assertAlmostEqual(count / trials, p, delta=tolerance)
