@@ -19,9 +19,8 @@
 \newcommand{\impr}{TRI\`EST-IMPR}
 \newcommand{\code}[1]{\texttt{#1}}
 
-\title{ID2222 Data Mining -- Homework 3\\[2pt]
-\large Mining Data Streams: counting triangles in graph streams with \triest}
-\author{Md Sakibul Islam \and \textcolor{red}{[Group member 2]}}
+\title{ID2222 Data Mining\\[0.5em]\large Homework 3: Counting Triangles in Graph Streams with \triest}
+\author{Md Ahsanul Karim\\\texttt{makari@kth.se} \and Md Sakibul Islam\\\texttt{msis3@kth.se}}
 \date{1 December 2026}
 
 \begin{document}
@@ -29,80 +28,82 @@
 
 \section{Introduction}
 
-The task is to implement the streaming graph algorithm of De Stefani et al.,
-\emph{\triest: Counting Local and Global Triangles in Fully-Dynamic Streams with Fixed
-Memory Size} (KDD'16) \cite{triest}, on top of our own implementation of
-\emph{reservoir sampling} (Lecture~4, MMDS Chapter~4 \cite{mmds}), and to verify it on
-public graph datasets.
+In this homework we implement \triest, the streaming algorithm of De Stefani et al.\
+\cite{triest} for counting triangles in a graph that arrives as a stream of edges.
+\triest{} is built on reservoir sampling (Lecture~4, MMDS Chapter~4 \cite{mmds}), so we
+wrote that first and then built the graph algorithm on top of it.
 
-\triest{} reads a graph one edge at a time and, using a fixed memory of $M$ edges,
-keeps an estimate of the number of triangles seen so far (global count) and of the
-number of triangles each node belongs to (local counts). We implemented the two
-insertion-only variants of the paper, \base{} (Algorithm~1) and \impr{} (Section~4.2),
-in plain Python~3 with no external libraries, and tested them on all four
-\emph{Web graphs} of the SNAP collection \cite{snap}.
+The graph is read one edge at a time, and only $M$ edges are kept in memory. From that
+sample, \triest{} estimates how many triangles the graph has so far (the global count) and
+how many each node is part of (the local counts). We implemented the two insertion-only
+variants from the paper, \base{} (Algorithm~1) and \impr{} (Section~4.2), in plain
+Python~3 without external libraries. Both were tested on the four web graphs from SNAP
+\cite{snap}.
 
 \section{Solution}
 
 \subsection{Reservoir sampling (step 1)}
 
-\code{src/reservoir.py} implements the fixed-size sampling algorithm of Lecture~4
-(slide~20): store the first $s$ elements; when element $n > s$ arrives, keep it with
-probability $s/n$ and, if kept, let it replace a uniformly random element of the sample.
-After $n$ elements every element is in the sample with probability $s/n$.
+\code{src/reservoir.py} follows the fixed-size sampling algorithm from Lecture~4
+(slide~20). The first $s$ elements are stored directly. After that, element $n$ is kept
+with probability $s/n$, and if it is kept it replaces a random element of the sample. Every
+element seen so far then has the same chance, $s/n$, of being in the sample.
 
-\code{Reservoir.offer(edge)} draws one integer $\mathit{slot} \sim U\{1,\dots,t\}$.
-The edge is kept iff $\mathit{slot} \le M$ (probability $M/t$), and then it overwrites
-position $\mathit{slot}$, which is uniform over $1..M$. This is exactly
-\textsc{SampleEdge} of the paper (coin with bias $M/t$, then a uniformly random victim).
-The method returns \code{(accepted, evicted\_edge)} so that \triest{} knows which edge
-entered and which one left the sample.
+\code{Reservoir.offer(edge)} does this with one random number,
+$\mathit{slot} \sim U\{1,\dots,t\}$. If $\mathit{slot} \le M$, which happens with
+probability $M/t$, the edge is kept and written into position $\mathit{slot}$. Given that
+it was kept, $\mathit{slot}$ is uniform over $1..M$, so the edge it pushes out is a random
+one. This matches \textsc{SampleEdge} in the paper, which flips a coin with bias $M/t$ and
+then picks a victim. The method returns \code{(accepted, evicted\_edge)}, because \triest{}
+needs to know both what came into the sample and what left it.
 
 \subsection{\base{} (step 2)}
 
-\code{src/triest\_base.py}. The sample $\mathcal{S}$ is the reservoir; next to it we keep
-the adjacency sets $\mathcal{N}^{\mathcal{S}}_u$ of the \emph{sampled} graph, a global
-counter $\tau$ and local counters $\tau_u$. For every edge $(u,v)$ on the stream:
+In \code{src/triest\_base.py} the reservoir is the sample $\mathcal{S}$. Next to it we keep
+the adjacency sets $\mathcal{N}^{\mathcal{S}}_u$ of the sampled graph, a global counter
+$\tau$ and local counters $\tau_u$. Each edge $(u,v)$ from the stream is handled in three
+steps:
 \begin{enumerate}
-  \item \code{offer()} decides whether $(u,v)$ enters $\mathcal{S}$.
-  \item If an edge $(u',v')$ was evicted: \textsc{UpdateCounters}$(-)$, i.e.\ every common
-        neighbour $c \in \mathcal{N}^{\mathcal{S}}_{u'} \cap \mathcal{N}^{\mathcal{S}}_{v'}$
-        closes a triangle that is lost: $\tau$, $\tau_c$, $\tau_{u'}$, $\tau_{v'}$ are
-        decremented, and the edge is removed from the adjacency sets.
-  \item If $(u,v)$ was accepted: \textsc{UpdateCounters}$(+)$ in the same way, then
-        $(u,v)$ is added to the adjacency sets.
+  \item \code{offer()} decides whether $(u,v)$ goes into $\mathcal{S}$.
+  \item If that pushed out an edge $(u',v')$, we call \textsc{UpdateCounters}$(-)$. Every
+        common neighbour $c \in \mathcal{N}^{\mathcal{S}}_{u'} \cap \mathcal{N}^{\mathcal{S}}_{v'}$
+        formed a triangle with the evicted edge, and that triangle is now gone, so $\tau$,
+        $\tau_c$, $\tau_{u'}$ and $\tau_{v'}$ go down by one for each such $c$. The edge is
+        then removed from the adjacency sets.
+  \item If $(u,v)$ was accepted, \textsc{UpdateCounters}$(+)$ does the same in the other
+        direction, and $(u,v)$ is added to the adjacency sets.
 \end{enumerate}
-Hence $\tau$ is always the exact number of triangles \emph{inside the sample}.
-Local counters are deleted as soon as they reach 0, so memory stays $O(M)$.
-The estimate at time $t$ is
+So $\tau$ always equals the number of triangles inside the sample. Local counters are
+deleted when they reach 0, which keeps memory at $O(M)$. To estimate the whole graph at
+time $t$, $\tau$ is scaled up:
 \[
   \xi^{(t)}\,\tau^{(t)}, \qquad
-  \xi^{(t)} = \max\Big\{1,\ \frac{t(t-1)(t-2)}{M(M-1)(M-2)}\Big\},
+  \xi^{(t)} = \max\Big\{1,\ \frac{t(t-1)(t-2)}{M(M-1)(M-2)}\Big\}.
 \]
-which is exact for $t \le M$ and unbiased for $t > M$ (Theorem~1 of the paper).
+The paper proves (Theorem~1) that this is exact while $t \le M$ and unbiased after that.
 
 \subsection{\impr{}}
 
-\code{src/triest\_impr.py} applies the three changes of Section~4.2:
+\code{src/triest\_impr.py} makes the three changes described in Section~4.2:
 \begin{enumerate}
-  \item \textsc{UpdateCounters} is called for \emph{every} edge, \emph{before} the
-        sampling decision, using the sample as it is at that moment;
-  \item counters are \emph{never} decremented when an edge is evicted;
-  \item each triangle adds the weight
-        $\eta^{(t)} = \max\{1, (t-1)(t-2)/(M(M-1))\}$ instead of 1.
+  \item \textsc{UpdateCounters} runs for every edge on the stream, before the sampling
+        decision, against the sample as it is at that moment.
+  \item Counters never go down when an edge is evicted.
+  \item Each triangle found adds $\eta^{(t)} = \max\{1, (t-1)(t-2)/(M(M-1))\}$ instead of 1.
 \end{enumerate}
-The counters are then the estimates themselves (unbiased, Theorem~4), with a much
-smaller variance than \base{} (Theorem~5). One subtle point: the counters are updated
-before the reservoir sees the edge, so the current time is \code{seen + 1}.
+The counters are now the estimates themselves, with no scaling at the end. They are still
+unbiased (Theorem~4), and their variance is much lower than that of \base{} (Theorem~5).
+One detail is easy to get wrong: the counters are updated before the reservoir sees the
+edge, so the current time is \code{seen + 1}, not \code{seen}.
 
 \subsection{Input preparation and ground truth}
 
-The paper assumes an undirected simple graph in which every insertion has an effect
-(Section~2). SNAP web graphs are directed and contain self-loops and reciprocal links,
-so \code{src/prepare\_graph.py} drops self-loops, turns $(u,v)$ and $(v,u)$ into one
-undirected edge and keeps each edge only the first time it appears; the stream order is
-the order of the file. \code{src/exact\_count.py} counts triangles exactly with the same
-``common neighbours'' rule over the whole graph; it is used as ground truth.
+The paper assumes an undirected simple graph in which every insertion adds a new edge
+(Section~2). The SNAP web graphs are different. They are directed, and they contain
+self-loops and links in both directions. \code{src/prepare\_graph.py} drops the self-loops,
+merges $(u,v)$ and $(v,u)$ into one undirected edge, and keeps an edge only the first time
+it appears. Edges are streamed in the order of the file. For the ground truth,
+\code{src/exact\_count.py} applies the same common-neighbour rule to the whole graph.
 
 \subsection{Code structure}
 
@@ -118,7 +119,7 @@ File & Content \\
 \code{src/prepare\_graph.py} & undirected, duplicate-free edge stream \\
 \code{src/exact\_count.py}   & exact global and local triangle counts \\
 \code{src/run\_experiment.py}& command-line experiment runner (CSV output) \\
-\code{src/plot\_results.py}  & figures of this report \\
+\code{src/plot\_results.py}  & figures in this report \\
 \code{tests/}                & 48 unit, statistical and dataset tests \\
 \bottomrule
 \end{tabular}
@@ -126,21 +127,22 @@ File & Content \\
 
 \section{How to build and run}
 
-\paragraph{Requirements.} Python $\ge$ 3.8 (tested with 3.14.5) and \code{make}. The
-algorithm itself only uses the standard library; \code{matplotlib} is needed only for
-the figures (\code{make plots} installs it into a local \code{.venv}). Nothing has to be
-compiled.
+\paragraph{Requirements.} You need Python 3.8 or newer (we used 3.14.5) and \code{make}.
+Nothing has to be compiled. The algorithm only uses the standard library, and
+\code{matplotlib} is needed just for the figures; \code{make plots} installs it into a
+local \code{.venv}.
 
-\paragraph{Datasets.} The datasets are not included in the submission. They are the
-four \emph{Web graphs} of SNAP, \url{https://snap.stanford.edu/data/#web}:
+\paragraph{Datasets.} The datasets are not part of the submission. We used the four web
+graphs listed at \url{https://snap.stanford.edu/data/#web}:
 \begin{itemize}
   \item \url{https://snap.stanford.edu/data/web-NotreDame.txt.gz}
   \item \url{https://snap.stanford.edu/data/web-Stanford.txt.gz}
   \item \url{https://snap.stanford.edu/data/web-Google.txt.gz}
   \item \url{https://snap.stanford.edu/data/web-BerkStan.txt.gz}
 \end{itemize}
-They are expected in \code{data/raw/}; \code{make data DATASET=data/raw/<name>.txt.gz}
-downloads one, and \code{make run} / \code{make experiments} download them automatically.
+The code looks for them in \code{data/raw/}. \code{make run} and \code{make experiments}
+download whatever they need, and a single graph can be fetched with
+\begin{center}\code{make data DATASET=data/raw/<name>.txt.gz}\end{center}
 
 \paragraph{Make targets.}
 \begin{center}
@@ -148,17 +150,17 @@ downloads one, and \code{make run} / \code{make experiments} download them autom
 \toprule
 Command & What it does \\
 \midrule
-\code{make test}         & run all unit and statistical tests ($\approx$0.5\,s) \\
-\code{make test-dataset} & check exact count and \impr{} on web-NotreDame against SNAP \\
+\code{make test}         & run the unit and statistical tests (about 0.5\,s) \\
+\code{make test-dataset} & check exact count and \impr{} on web-NotreDame \\
 \code{make run}          & one experiment on \code{DATASET} (variables below) \\
 \code{make experiments}  & the experiments of Section~\ref{sec:results} on all four graphs \\
-\code{make plots}        & regenerate the figures into \code{report/figures/} \\
-\code{make report}       & compile this report (\code{pdflatex}) \\
+\code{make plots}        & redraw the figures into \code{report/figures/} \\
+\code{make report}       & compile this report with \code{pdflatex} \\
 \code{make clean}        & remove results and caches \\
 \bottomrule
 \end{tabular}
 \end{center}
-The variables of \code{make run} can be overridden, e.g.
+The variables of \code{make run} can be set on the command line, for example:
 \begin{center}\code{make run DATASET=data/raw/web-Google.txt.gz MEMORY="20000 80000" RUNS=5}\end{center}
 
 \paragraph{Command-line parameters.} \code{python3 -m src.run\_experiment [options]}:
@@ -177,29 +179,31 @@ Option & Meaning & Default \\
 \bottomrule
 \end{tabular}
 \end{center}
-The program loads and cleans the graph, computes the exact count, runs every
-(algorithm, $M$, run) combination and prints and stores the estimate, relative error and
-the time needed to process the whole stream.
+The program loads and cleans the graph and computes the exact count. It then runs every
+combination of algorithm, $M$ and run, prints the estimate, the relative error and the time
+of each run, and writes the same values to the CSV file.
 
 \section{Results}
 \label{sec:results}
 
-\paragraph{Setup.} Apple M4 (10 cores), 16\,GB RAM, macOS 26.5, Python 3.14.5.
-For every graph: \base{} and \impr{}, $M \in \{10\,000, 25\,000, 50\,000, 100\,000\}$,
-10 runs per setting with seeds 42--51, edges in file order
-(\code{make experiments}). The error measure is the mean absolute percentage error
-(MAPE) of the final estimate over the 10 runs, as in the paper. The four graphs were run
-as four parallel processes, so single-run times are slightly higher than on an idle machine.
+\paragraph{Setup.} Everything ran on an Apple M4 (10 cores) with 16\,GB RAM, macOS 26.5
+and Python 3.14.5. For each graph we ran \base{} and \impr{} with
+$M$ = 10\,000, 25\,000, 50\,000 and 100\,000, and 10 runs per setting (seeds 42 to 51),
+with edges in file order. These are the settings that \code{make experiments} uses. As in the paper,
+the error is the mean absolute percentage error (MAPE) of the final estimate over the 10
+runs. The four graphs ran at the same time as separate processes, so a single run is a
+little slower here than it would be on an idle machine.
 
 \subsection{Correctness of the exact count}
 
-Table~\ref{tab:datasets} shows that our exact count equals the \emph{Number of triangles}
-published by SNAP for all four graphs. This validates the input preparation (SNAP counts
-triangles on the undirected simple graph) and gives the ground truth for \triest.
+For all four graphs, our exact count is the same as the \emph{Number of triangles} that SNAP
+publishes (Table~\ref{tab:datasets}). SNAP counts triangles on the undirected simple graph,
+so this also confirms that our input cleaning is right. These counts are the ground truth
+we compare \triest{} against.
 
 \begin{table}[H]
 \centering
-\caption{Datasets, verification against SNAP and time to load and count exactly.}
+\caption{Datasets, check against SNAP, and time to load and count exactly.}
 \label{tab:datasets}
 \small
 \setlength{\tabcolsep}{4pt}
@@ -262,40 +266,42 @@ web-BerkStan  & 10k (0.2\%) & 125.5\% & 354.6\% & 1.60\,s & 11.4\% & 32.2\% & 2.
 \begin{figure}[H]
 \centering
 \includegraphics[width=\textwidth]{figures/estimate_spread.pdf}
-\caption{Mean estimate and min--max range over 10 runs; the dashed line is the exact
-count. Ranges that leave the plot belong to \base{} with $M = 10$k.}
+\caption{Mean estimate and min--max range over 10 runs. The dashed line is the exact
+count. The ranges that run off the plot belong to \base{} with $M = 10$k.}
 \label{fig:spread}
 \end{figure}
 
 \begin{figure}[H]
 \centering
 \includegraphics[width=\textwidth]{figures/estimate_over_time.pdf}
-\caption{Estimate while the stream is processed, one run each ($M = 50\,000$, seed 42),
-compared with the exact count at the same time.}
+\caption{Estimate while the stream is read, one run each ($M = 50\,000$, seed 42), next to
+the exact count at the same point.}
 \label{fig:time-series}
 \end{figure}
 
-\paragraph{Observations.}
-\begin{itemize}
-  \item Both estimators are centred on the true value (Figure~\ref{fig:spread}): with
-        $M = 100$k the mean of the 10 estimates of BerkStan is 64.74M (\base) and 64.69M
-        (\impr) for 64.69M triangles. This agrees with the unbiasedness proved in the paper.
-  \item \impr{} has a lower error than \base{} in all 16 settings, often by an
-        order of magnitude, which matches the paper's results (Figures~2--4 there).
-        With only 0.2\% of the edges in memory it still stays around 10\% error.
-  \item \base{} breaks down when $M$ is small: with $M = 10$k it estimated \emph{zero}
-        triangles in 3/10 (Stanford), 5/10 (Google) and 9/10 (BerkStan) runs, because no
-        triangle survived in the sample, and in the other runs the few triangles found are
-        multiplied by a huge $\xi^{(t)}$ (the single non-zero BerkStan run gave 294M).
-        \impr{} counts every arriving edge against the sample and never returned zero.
-  \item The error decreases as $M$ grows. The small non-monotonic steps (e.g.\ Stanford
-        between 50k and 100k) are within the run-to-run variance of 10 runs; Stanford
-        stays around 3\% for \impr, probably because a few hub nodes take part in a large
-        share of its triangles.
-  \item Figure~\ref{fig:time-series} shows that the estimate is available, and close to the
-        truth, at every point of the stream, not only at its end. The single BerkStan
-        \base{} run is 35\% low at the end, an example of its high variance.
-\end{itemize}
+\paragraph{What the results show.}
+Both estimators are centred on the true value (Figure~\ref{fig:spread}). With $M = 100$k on
+BerkStan, the mean of the 10 estimates is 64.74M for \base{} and 64.69M for \impr, and the
+graph has 64.69M triangles. That fits the unbiasedness result in the paper.
+
+\impr{} has a lower error than \base{} in all 16 settings, often by a factor of ten, which
+is also what the paper reports in its Figures~2 to~4. Even with only 0.2\% of the edges in
+memory, \impr{} stays around 10\% error.
+
+\base{} falls apart when $M$ is small. With $M = 10$k it estimated zero triangles in 3 of 10
+runs on Stanford, 5 of 10 on Google and 9 of 10 on BerkStan, because no triangle survived
+in the sample. In the remaining runs, the few triangles it did find were multiplied by a
+very large $\xi^{(t)}$; the one non-zero BerkStan run gave 294M. \impr{} never returned zero.
+It checks every arriving edge against the sample, whether or not it keeps that edge.
+
+The error goes down as $M$ grows. A few steps go the wrong way, such as Stanford between
+50k and 100k, but they are within the run-to-run variation you get with 10 runs. On
+Stanford, \impr{} levels off at about 3\%. Our guess is that a few hub nodes take part in a
+large share of that graph's triangles.
+
+Figure~\ref{fig:time-series} follows the estimate while the stream is read. It can be read
+at any point and stays close to the true count the whole way. The BerkStan \base{} run in
+that figure ends 35\% too low, which shows how much a single \base{} run can vary.
 
 \subsection{Running time}
 
@@ -306,12 +312,12 @@ compared with the exact count at the same time.}
 \label{fig:runtime}
 \end{figure}
 
-One run over the largest graph (6.6M edges) takes 1.6--3.1\,s, i.e.\ roughly
-0.25--0.5\,$\mu$s per edge. The cost per edge is dominated by the intersection of two
-neighbour sets of the sampled graph, so it grows slowly with $M$
-(Figure~\ref{fig:runtime}). \impr{} is slower than \base{} because it intersects
-neighbour sets for every edge of the stream, while \base{} only does so for the edges it
-accepts into the sample. The total wall-clock time of each set of results was:
+One run over the largest graph (6.6M edges) takes 1.6 to 3.1\,s, or about 0.25 to
+0.5\,$\mu$s per edge. Most of that time goes into intersecting two neighbour sets of the
+sampled graph. These sets grow with $M$, but slowly, so the running time does too
+(Figure~\ref{fig:runtime}). \impr{} is slower than \base{} because it does the intersection
+for every edge on the stream, while \base{} only does it for the edges it accepts into the
+sample. The total wall-clock time of each set of results was:
 
 \begin{center}
 \begin{tabular}{@{}lr@{}}
@@ -322,7 +328,7 @@ web-NotreDame: load, exact count, 80 runs & 48\,s \\
 web-Stanford: load, exact count, 80 runs  & 82\,s \\
 web-Google: load, exact count, 80 runs    & 141\,s \\
 web-BerkStan: load, exact count, 80 runs  & 198\,s \\
-All four in parallel (\code{make experiments}-equivalent) & 198\,s \\
+All four graphs, run in parallel          & 198\,s \\
 Figures (\code{make plots}, includes two streaming traces) & 17\,s \\
 Unit tests / dataset tests & 0.5\,s / 2.3\,s \\
 \bottomrule
@@ -331,99 +337,104 @@ Unit tests / dataset tests & 0.5\,s / 2.3\,s \\
 
 \subsection{Tests}
 
-Besides the dataset checks above, \code{make test} runs 45 tests:
-deterministic tests with a mocked random generator (e.g.\ evicting $(1,2)$ from a sampled
-$K_4$ must leave 2 triangles and give $2 \cdot \xi^{(7)} = 3.5$); a test that the
-counters of \base{} equal an exact recount of the sample after every edge; exactness for
-$t \le M$ (Theorems~1 and~4); statistical tests that both estimators are unbiased over
-1\,500 runs, that \impr{} has a lower variance than \base, and that the reservoir keeps
-every element with probability $s/n$. We also introduced eight deliberate bugs (wrong
-$\xi$ or $\eta$, missing decrement, counting only sampled edges in \impr, biased
-reservoir, \ldots); each of them makes the test suite fail.
+Apart from the dataset checks, \code{make test} runs 45 tests. Some are deterministic and
+replace the random generator with a mock. For example, if $(1,2)$ is evicted from a sampled
+$K_4$, two triangles must be left and the estimate must be $2 \cdot \xi^{(7)} = 3.5$.
+Another test recounts the triangles in the sample after every edge and compares the result
+with the counters of \base{}. Others check that both variants are exact while $t \le M$
+(Theorems~1 and~4). The statistical tests use 1\,500 runs to check that both estimators are
+unbiased and that \impr{} has a lower variance than \base{}, and they check that the
+reservoir keeps each element with probability $s/n$.
+
+To see whether the tests would actually catch mistakes, we put eight bugs into the code on
+purpose, among them a wrong $\xi$ or $\eta$, a missing decrement, an \impr{} that only
+counts sampled edges, and a biased reservoir. The test suite failed for every one of them.
 
 \section{Optional questions}
 
 \paragraph{1. What were the challenges you faced when implementing the algorithm?}
-\begin{itemize}
-  \item \emph{The input is not what the algorithm assumes.} SNAP web graphs are directed
-        and contain self-loops (27\,455 in NotreDame) and reciprocal links. The paper
-        assumes an undirected simple graph. Feeding $(u,v)$ and $(v,u)$ both into the
-        reservoir corrupts the adjacency sets (an edge stored twice in the sample but
-        once in the sets) and the result cannot be compared with SNAP. Only after cleaning
-        did our exact count match SNAP exactly.
-  \item \emph{Details of the time index.} In \impr{} the counters are updated before the
-        reservoir sees the edge, so $\eta^{(t)}$ must use $t = \text{seen} + 1$. An
-        off-by-one here gives a slightly biased estimator that still ``looks right'' on
-        large graphs; our hand-computed test cases (e.g.\ $\eta^{(8)} = 1.4$) detect it.
-  \item \emph{Testing a randomized algorithm.} A single run can be far from the truth
-        even when the code is correct, and a wrong implementation can be close by
-        chance. We combined mocked randomness for exact step-by-step cases, invariants
-        checked after every edge, and statistical tests over many seeds.
-  \item \emph{Efficiency in Python.} Keeping the sampled graph as a dictionary of sets
-        makes \textsc{UpdateCounters} a single set intersection, and deleting empty
-        neighbour sets and zero local counters keeps the memory at $O(M)$.
-  \item \emph{Choosing $M$.} With small $M$, \base{} often has no triangle in its sample
-        and returns 0; we had to choose a range of $M$ that shows this effect and still
-        gives meaningful results.
-\end{itemize}
+The first problem was that the data did not match what the algorithm assumes. The SNAP web
+graphs are directed, with self-loops (27\,455 in NotreDame) and links in both directions,
+while the paper works on an undirected simple graph. If both $(u,v)$ and $(v,u)$ go into the
+reservoir, the sample holds the edge twice but the adjacency sets hold it once, and the
+bookkeeping breaks. The counts can't be compared with SNAP's either. Our exact count only
+matched SNAP after we cleaned the input.
+
+The second was the time index in \impr. The counters are updated before the reservoir sees
+the edge, so $\eta^{(t)}$ has to use $t = \text{seen} + 1$. If this is off by one, the
+estimator is slightly biased but still looks fine on large graphs. Our hand-computed test
+cases, such as $\eta^{(8)} = 1.4$, catch it.
+
+Testing was also harder than usual, because the algorithm is randomized. A correct
+implementation can be far off in a single run, and a wrong one can land close to the truth
+by luck. We ended up with three kinds of tests: mocked randomness for exact step-by-step
+cases, invariants checked after every edge, and statistical tests over many seeds.
+
+For speed in Python, we stored the sampled graph as a dictionary of sets, so
+\textsc{UpdateCounters} is a single set intersection. Removing empty neighbour sets and
+local counters that drop to zero keeps memory at $O(M)$.
+
+Finally, we had to pick the values of $M$. With a small $M$, \base{} often has no triangle
+in its sample at all and returns 0. We wanted a range that shows this and still gives
+useful results.
 
 \paragraph{2. Can the algorithm be easily parallelized?}
-Not directly. Each step depends on the whole state left by the previous step: whether an
-edge enters the reservoir depends on $t$ and on which edges are currently sampled, and the
-counter update uses the current sampled graph. The stream must therefore be processed in
-order by one reservoir; splitting it naively between workers would also split triangles
-whose three edges go to different workers. It can still be parallelized in two useful ways:
-\begin{itemize}
-  \item \emph{Independent copies.} Run $k$ instances with different seeds on the whole
-        stream in parallel and average their estimates. Every copy is unbiased, so the
-        average is unbiased and its variance is divided by $k$; the cost is $k \cdot M$
-        memory and every worker must see every edge.
-  \item \emph{Partitioning by node colours.} Hash every node into one of $c$ colours.
-        Give each worker the edges whose endpoints have colours in a fixed set of
-        (at most) three colours, so that every triangle is complete on at least one worker;
-        each worker runs \triest{} on its sub-stream and the results are summed with a
-        correction for triangles that appear on several workers. This is the idea of the
-        MapReduce triangle counting algorithms the paper cites
-        (\cite{suri}, colour coding \cite{pagh}), and the paper names colour coding as future work.
-\end{itemize}
-Inside one step the only expensive operation, the set intersection, could also be
-parallelized, but it is far too small to benefit from it.
+Not easily. Every step depends on the state left by the step before it. Whether an edge
+enters the reservoir depends on $t$ and on which edges are in the sample right now, and the
+counter update uses the current sampled graph. So one reservoir has to read the stream in
+order. Splitting the stream naively between workers doesn't work either, since a triangle
+whose three edges end up on different workers is never seen.
+
+There are still two reasonable ways to use several workers. The simplest is to run $k$
+independent copies with different seeds on the whole stream and average their estimates.
+Each copy is unbiased, so the average is too, and its variance drops by a factor of $k$. The
+cost is $k \cdot M$ memory, and every worker has to see every edge.
+
+The other way is to partition by node colour. Each node is hashed to one of $c$ colours, and
+each worker gets the edges whose endpoints have colours in its own set of at most three
+colours. Every triangle is then complete on at least one worker. Each worker runs \triest{}
+on its part of the stream, and the results are added up with a correction for triangles
+that more than one worker counts. This is the idea behind the MapReduce triangle counting
+algorithms the paper cites \cite{suri,pagh}, and the paper lists colour coding as future work.
+
+The set intersection inside a single step could in principle run in parallel too, but it is
+much too small for that to help.
 
 \paragraph{3. Does the algorithm work for unbounded graph streams?}
-Yes, that is the main point of \triest. Reservoir sampling does not need to know the
-length of the stream in advance (Lecture~4, slides 18--20; Lecture~5, slide~22 uses the
-same trick for the AMS estimator), the memory is fixed at $M$ edges (plus counters) no
-matter how many edges arrive, the work per edge does not grow with $t$, and an estimate
-can be read at any time $t$, as Figure~\ref{fig:time-series} shows. The limitations are
-statistical rather than computational: the sampled fraction $M/t$ shrinks as the stream
-grows, so the variance of the estimate increases ($\xi^{(t)}$ grows like $t^3/M^3$) unless
-$M$ grows too, and the estimate always refers to the whole history of the stream; to
-follow only recent triangles (a sliding window) edges have to be deleted again, which
-leads to question 4.
+Yes, this is what \triest{} was designed for. Reservoir sampling does not need to know how
+long the stream is (Lecture~4, slides 18 to 20; Lecture~5, slide~22 uses the same trick
+for the AMS estimator). Memory stays at $M$ edges plus the counters no matter how many edges
+arrive, the work per edge does not grow with $t$, and the estimate can be read at any time,
+as Figure~\ref{fig:time-series} shows.
+
+The limits are statistical. As the stream grows, the share of edges in the sample, $M/t$,
+gets smaller, so the variance of the estimate goes up ($\xi^{(t)}$ grows like $t^3/M^3$)
+unless $M$ grows as well. The estimate also always covers the whole history of the stream.
+To follow only recent triangles, for example in a sliding window, old edges have to be
+deleted, which is question~4.
 
 \paragraph{4. Does the algorithm support edge deletions?}
-\base{} and \impr{} do not: reservoir sampling assumes insertions only. A deleted edge that
-is in the sample would stay there, the triangles it closes would still be counted, and
-$\xi^{(t)}$ and $\eta^{(t)}$ assume that all $t$ elements of the stream are edges that are
-still in the graph. The paper's third algorithm, TRI\`EST-FD (Algorithm~2),
-handles fully dynamic streams by replacing reservoir sampling with \emph{random pairing}
-\cite{rp}:
-\begin{itemize}
-  \item On a deletion of $(u,v)$: if the edge is in the sample, remove it and call
-        \textsc{UpdateCounters}$(-)$, and increment a counter $d_i$; otherwise increment
-        $d_o$. In our code this needs a \code{remove(edge)} method in the reservoir (with an
-        index from edge to slot).
-  \item On an insertion: if there are no uncompensated deletions ($d_i + d_o = 0$),
-        use normal reservoir sampling. Otherwise the new edge ``pays back'' an earlier
-        deletion: it is inserted with probability $d_i/(d_i + d_o)$ (decrementing $d_i$),
-        or else discarded (decrementing $d_o$), so the sample stays uniform.
-  \item The estimate becomes
-        $\rho^{(t)} = \frac{\tau^{(t)}}{\kappa^{(t)}}\,
-          \frac{s^{(t)}(s^{(t)}-1)(s^{(t)}-2)}{M^{(t)}(M^{(t)}-1)(M^{(t)}-2)}$,
-        where $s^{(t)}$ is the current number of edges in the graph, $M^{(t)}$ the current
-        sample size and $\kappa^{(t)}$ a correction for the sample being smaller than $M$
-        after deletions.
-\end{itemize}
+\base{} and \impr{} do not, because reservoir sampling only handles insertions. A deleted
+edge that is still in the sample would stay there and keep counting its triangles. And
+$\xi^{(t)}$ and $\eta^{(t)}$ assume that all $t$ edges seen so far are still in the graph.
+
+The paper's third algorithm, TRI\`EST-FD (Algorithm~2), handles fully dynamic streams by
+replacing reservoir sampling with random pairing \cite{rp}. When an edge $(u,v)$ is deleted
+and it is in the sample, it is removed, \textsc{UpdateCounters}$(-)$ is called, and a
+counter $d_i$ goes up by one. If it is not in the sample, $d_o$ goes up instead. In our code
+this would need a \code{remove(edge)} method in the reservoir, with an index from edges to
+slots.
+
+On an insertion, normal reservoir sampling is used as long as no deletions are waiting to
+be compensated ($d_i + d_o = 0$). Otherwise the new edge ``pays back'' an earlier deletion:
+it goes into the sample with probability $d_i/(d_i + d_o)$ and $d_i$ goes down by one, or it
+is discarded and $d_o$ goes down. This keeps the sample uniform. The estimate then becomes
+\[
+  \rho^{(t)} = \frac{\tau^{(t)}}{\kappa^{(t)}}\,
+    \frac{s^{(t)}(s^{(t)}-1)(s^{(t)}-2)}{M^{(t)}(M^{(t)}-1)(M^{(t)}-2)},
+\]
+where $s^{(t)}$ is the number of edges currently in the graph, $M^{(t)}$ the current sample
+size, and $\kappa^{(t)}$ a correction for the sample being smaller than $M$ after deletions.
 
 \begin{thebibliography}{9}
 \bibitem{triest} L.~De Stefani, A.~Epasto, M.~Riondato, E.~Upfal.
